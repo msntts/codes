@@ -1,0 +1,14 @@
+# Claude の設定だけを管理する。直下のものは既定ですべて無視し、管理するものだけを許可する。
+# サブフォルダー (各プロジェクト) は、git 管理の有無にかかわらず、ここでは追跡しない。
+/*
+!/.gitignore
+!/.ignore
+!/CLAUDE.md
+!/.claude/
+
+# .claude のうち、この PC だけのもの・自動で作られるもの
+/.claude/settings.local.json
+/.claude/worktrees/
+__pycache__/
+*.local.md
+.env*

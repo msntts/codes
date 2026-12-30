@@ -4,10 +4,13 @@
 使い方:
   python3 check_trace.py domain --tests <テストコードのフォルダー> [<フォルダー> ...] [--final]
 
-domain/questions.md の「## 決めたこと」と「## 見た目と使い心地」に、1行1件で書く:
+domain/spec.md の「## 決めたこと」「## 見た目と使い心地」と、domain/tests.md の「## 確かめ方」を突き合わせる:
+  spec.md   - D01 駒はどのマスへも動かせる
+              - 理由：線は目安で、順番を縛るものではないため
+  tests.md  - D01 → T03、T04
+            - L01 → 画面で確認：山や道のある盤になっている
+spec.md がなければ、分割前の形の questions.md を読む。確かめ方は、決めたことと同じ行に書く:
   - D01 駒はどのマスへも動かせる → T03、T04
-  - D02【仮】同時に切り替えたら、あとの人は断る → T37
-  - L01 人生ゲームのような盤にする → 画面で確認：山や道のある盤になっている
 「→」の右は、domain/tests.md の番号(T..)、禁止事項(F..)、「画面で確認：…」「テスト不要：理由」のどれか。
 
 終了コード: 0=問題なし  1=要対応あり  2=読めない
@@ -38,6 +41,23 @@ def items(text):
     return [line[2:].strip() for line in text.splitlines() if line.startswith("- ")]
 
 
+def checks(text):
+    """tests.md の「## 確かめ方」を {番号: →の右} にする。同じ番号が2度あれば、つなげる"""
+    found = {}
+    for line in items(section(text, "確かめ方")):
+        left, _, how = line.partition("→")
+        ident = re.match(r"([A-Z]\d+)", left)
+        ident = ident.group(1) if ident else left.strip()
+        found[ident] = f"{found.get(ident, '')} {how}".strip()
+    return found
+
+
+def has_reason(text, ident):
+    """決めたことの下の、字下げした行に「理由：」があるか"""
+    m = re.search(rf"^- {ident}(?!\d)[^\n]*\n((?:[ \t]+[^\n]*(?:\n|\Z))*)", text + "\n", re.M)
+    return bool(m and re.search(r"理由[：:]\s*\S", m.group(1)))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("domain", type=Path)
@@ -45,8 +65,10 @@ def main():
     p.add_argument("--final", action="store_true")
     args = p.parse_args()
     try:
-        questions = (args.domain / "questions.md").read_text(encoding="utf-8")
-        listed = set(re.findall(r"^- (T\d+)", (args.domain / "tests.md").read_text(encoding="utf-8"), re.M))
+        split = (args.domain / "spec.md").is_file()
+        questions = (args.domain / ("spec.md" if split else "questions.md")).read_text(encoding="utf-8")
+        tests = (args.domain / "tests.md").read_text(encoding="utf-8")
+        listed = set(re.findall(r"^- (T\d+)", tests, re.M))
         rules = set()
         for name in ("model.json", "approved.json"):
             if (args.domain / name).is_file():
@@ -64,7 +86,8 @@ def main():
         print(f"[読み込みエラー] {e}", file=sys.stderr)
         return 2
 
-    problems, provisional, seen, used = [], [], set(), set()
+    problems, provisional, seen = [], [], set()
+    ways = checks(tests) if split else {}
     decisions = items(section(questions, "決めたこと"))
     looks = items(section(questions, "見た目と使い心地"))
     for line in decisions + looks:
@@ -78,18 +101,24 @@ def main():
         seen.add(ident)
         if "【仮】" in line:
             provisional.append(line)
-        _, arrow, how = line.rpartition("→")
+        if split:
+            arrow = how = ways.pop(ident, "")
+            if ident[0] == "D" and not has_reason(section(questions, "決めたこと"), ident):
+                problems.append(f"{ident} に理由がありません: {line[:50]}")
+        else:
+            _, arrow, how = line.rpartition("→")
         refs = re.findall(r"[TF]\d+", how) if arrow else []
         if not refs and not re.search(r"(画面で確認|テスト不要)[：:]\s*\S", how if arrow else ""):
             problems.append(f"{ident} の確かめ方がありません: {line[:50]}")
         for ref in refs:
-            used.add(ref)
             if ref not in listed | rules:
                 problems.append(f"{ident} が指す {ref} は、テストの一覧にも禁止事項にもありません")
+    for ident in ways:
+        problems.append(f"「## 確かめ方」の {ident} は、決めたことにも見た目にもないか、重複しています")
     if not decisions:
         problems.append("「## 決めたこと」が空です")
     if not looks:
-        problems.append("「## 見た目と使い心地」が空です。語りや答えから拾い、なければ聞く")
+        problems.append("「## 見た目と使い心地」が空です。話から拾い、なければ聞く")
     for ref in sorted(listed):
         # T01_… や T01コメント… のように、すぐ後ろに文字が続く名前も認める
         if not re.search(rf"(?<![A-Za-z0-9]){ref}(?!\d)", code):

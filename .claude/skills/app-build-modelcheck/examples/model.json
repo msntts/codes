@@ -7,35 +7,35 @@
   "actions": [
     {
       "id": "A1",
-      "text": "Aさんが見積書の下書きを作る",
+      "text": "担当者が見積書の下書きを作る",
       "when": {"見積": "なし"},
       "set": {"見積": "下書き"},
-      "origin": "story",
-      "source": {"file": "story.md", "quote": "見積書の下書きを作る"}
+      "origin": "decision",
+      "source": {"id": "D01"}
     },
     {
       "id": "A2",
       "text": "営業が金額を変える",
       "when": {"見積": "下書き"},
       "set": {"金額": "古い"},
-      "origin": "story",
-      "source": {"file": "story.md", "quote": "下書きのあとで営業が金額を変えてくる"}
+      "origin": "decision",
+      "source": {"id": "D02"}
     },
     {
       "id": "A3",
-      "text": "Aさんが下書きの金額を直す",
+      "text": "担当者が下書きの金額を直す",
       "when": {"見積": "下書き", "金額": "古い"},
       "set": {"金額": "最新"},
-      "origin": "story",
-      "source": {"file": "story.md", "quote": "Aさんは下書きの金額を直す"}
+      "origin": "decision",
+      "source": {"id": "D03"}
     },
     {
       "id": "A4",
-      "text": "Aさんが見積書を発行する",
+      "text": "担当者が見積書を発行する",
       "when": {"見積": "下書き"},
       "set": {"見積": "発行済"},
-      "origin": "story",
-      "source": {"file": "story.md", "quote": "Aさんは見積書を発行して"}
+      "origin": "decision",
+      "source": {"id": "D01"}
     }
   ],
   "forbidden": [
@@ -43,8 +43,8 @@
       "id": "F1",
       "text": "古い金額のまま見積書が発行される",
       "when": {"見積": "発行済", "金額": "古い"},
-      "origin": "story",
-      "source": {"file": "story.md", "quote": "古い金額のまま発行してしまうと大変"}
+      "origin": "decision",
+      "source": {"id": "D04"}
     }
   ],
   "ends": [{"見積": "発行済"}]

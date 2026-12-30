@@ -82,7 +82,11 @@ class Basis(unittest.TestCase):
         self.assertEqual(self.errors("policy", {"id": "P03", "why": "書いた文を残す"}), [])
         self.assertEqual(self.errors("policy", {"id": "S01", "why": "理由"}, policies="- S01 方針"), [])
         self.assertEqual(self.errors("decision", {"id": "J01"}, decisions="## J01 判断"), [])
+        self.assertEqual(self.errors("decision", {"id": "D01"}, spec="- D01 決めた"), [])
         self.assertEqual(self.errors("decision", {"id": "D01"}, questions="- D01 決めた → T01"), [])
+
+    def test_specがあれば_古いquestionsは根拠にならない(self):
+        self.assertEqual(len(self.errors("decision", {"id": "D01"}, spec="- D02 別", questions="- D01 決めた → T01")), 1)
 
     def test_根拠がなければ書いた時点で止まる(self):
         for origin, source in (("guess", {}), ("fact", {}), ("policy", {"id": "P99", "why": "x"}), ("policy", {"id": "P03"}),
@@ -108,6 +112,39 @@ class Final(unittest.TestCase):
                 out = done.stdout.decode("utf-8")
                 self.assertEqual(done.returncode, code, out)
                 self.assertIn("[見返す] J01", out)
+
+
+class Spec(unittest.TestCase):
+    """決めたこと(spec.md)と、確かめ方(tests.md)を分けた形"""
+    SPEC = ("## 決めたこと\n- D01【合意】a\n  - 理由：b\n- D02 c\n  - 理由：d\n"
+            "## 見た目と使い心地\n- L01 a\n## 現行の機能\n- 対象外：新しく作る\n")
+    TESTS = "- T01 a\n## 確かめ方\n- D01 → T01\n- D02 → テスト不要：理由\n- L01 → 画面で確認：a\n"
+
+    def trace(self, spec, tests):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "tests").mkdir()
+            (root / "tests/a.txt").write_text("T01", encoding="utf-8")
+            (root / "spec.md").write_text(spec, encoding="utf-8")
+            (root / "tests.md").write_text(tests, encoding="utf-8")
+            done = subprocess.run([sys.executable, "-X", "utf8", HERE / "check_trace.py", root, "--tests", root / "tests", "--final"],
+                                  capture_output=True)
+            return done.returncode, done.stdout.decode("utf-8")
+
+    def test_そろっていれば通る(self):
+        code, out = self.trace(self.SPEC, self.TESTS)
+        self.assertEqual(code, 0, out)
+
+    def test_抜けを知らせる(self):
+        for spec, tests, expected in (
+                (self.SPEC.replace("  - 理由：d\n", ""), self.TESTS, "D02 に理由がありません"),
+                (self.SPEC, self.TESTS.replace("- D01 → T01\n", ""), "D01 の確かめ方がありません"),
+                (self.SPEC, self.TESTS.replace("D01 → T01", "D01 → T09"), "D01 が指す T09"),
+                (self.SPEC, self.TESTS + "- D09 → T01\n", "「## 確かめ方」の D09"),
+                (self.SPEC + "## 質問中\n- Q1 a\n", self.TESTS, "[質問中] Q1")):
+            code, out = self.trace(spec, tests)
+            self.assertEqual(code, 1, out)
+            self.assertIn(expected, out)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from collections import deque
 from pathlib import Path
 
 ORIGINS = {"story", "document", "code", "answer", "fact", "policy", "decision"}
-COMMON_POLICIES = Path(__file__).resolve().parent.parent / "references" / "policies.md"
+COMMON_POLICIES = Path(__file__).resolve().parents[2] / "story-decide" / "references" / "policies.md"
 TRIAL_LIMIT = 3_000_000  # 効き目の検査で調べる状態の数の目安。これを超える大きさなら調べずに知らせる
 
 
@@ -54,7 +54,10 @@ def basis_error(origin, source, folder):
     if origin == "policy":
         places = {"P": (COMMON_POLICIES, "- "), "S": (folder / "policies.md", "- ")}
     else:
-        places = {"J": (folder / "decisions.md", "## "), "D": (folder / "questions.md", "- "), "L": (folder / "questions.md", "- ")}
+        spec = folder / "spec.md"
+        if not spec.is_file():
+            spec = folder / "questions.md"  # story-decide と分ける前の形
+        places = {"J": (folder / "decisions.md", "## "), "D": (spec, "- "), "L": (spec, "- ")}
     if not re.fullmatch(r"[A-Z]\d+", ident) or ident[0] not in places:
         return f"source の id は {'、'.join(k + '..' for k in places)} のどれかにしてください"
     file, mark = places[ident[0]]
@@ -89,7 +92,7 @@ def validate(model, root, folder):
     def check_source(where, item):
         origin = item.get("origin")
         if origin not in ORIGINS:
-            errors.append(f"{where}: 根拠がありません。origin は {'、'.join(sorted(ORIGINS))} のどれか。なければ decisions.md に判断を書き、decision にする")
+            errors.append(f"{where}: 根拠がありません。origin は {'、'.join(sorted(ORIGINS))} のどれか。なければ spec.md に決めたことを足し、decision にする")
             return
         source = item.get("source") or {}
         if origin in ("fact", "policy", "decision"):

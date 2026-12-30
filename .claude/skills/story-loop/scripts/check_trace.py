@@ -16,7 +16,9 @@ domain/questions.md の「## 決めたこと」と「## 見た目と使い心地
   - K02 表示のオンオフボタン → 無くす：常に流すため
 
 --final を付けると、次のものが残っているときも 1 にする（業務の終わりと、公開の前に使う）。
-  【仮】、「## 質問中」、書いていない「## 現行の機能」、作り直しなのに無い model-current.json
+  「## 質問中」、書いていない「## 現行の機能」、作り直しなのに無い model-current.json
+【仮】と、decisions.md の自信の低い判断は、見返すために並べるだけで、止めない。
+model.json がなければ、禁止事項の番号は approved.json だけから読む。
 """
 import argparse
 import json
@@ -45,7 +47,12 @@ def main():
     try:
         questions = (args.domain / "questions.md").read_text(encoding="utf-8")
         listed = set(re.findall(r"^- (T\d+)", (args.domain / "tests.md").read_text(encoding="utf-8"), re.M))
-        rules = {r["id"] for r in json.loads((args.domain / "model.json").read_text(encoding="utf-8")).get("forbidden", [])}
+        rules = set()
+        for name in ("model.json", "approved.json"):
+            if (args.domain / name).is_file():
+                rules |= {r["id"] for r in json.loads((args.domain / name).read_text(encoding="utf-8")).get("forbidden", [])}
+        notes = args.domain / "decisions.md"
+        judged = re.findall(r"^## (J\d+[^\n]*)\n(.*?)(?=^## |\Z)", notes.read_text(encoding="utf-8"), re.M | re.S) if notes.is_file() else []
         code = ""
         for root in args.tests:
             if not root.is_dir():
@@ -90,11 +97,12 @@ def main():
     waiting = items(section(questions, "質問中"))
 
     unfinished = []
+    doubtful = [title for title, body in judged if "自信：低い" in body and "見返し：まだ" in body]
     features = items(section(questions, "現行の機能"))
     if not features:
         unfinished.append("「## 現行の機能」がありません。作り直しなら機能を並べ、新しく作るなら「- 対象外：新しく作る」と書く")
     elif not features[0].startswith("対象外"):
-        if not (args.domain / "model-current.json").is_file():
+        if (args.domain / "model.json").is_file() and not (args.domain / "model-current.json").is_file():
             unfinished.append("model-current.json がありません。現行コードを独立して読ませる手順が抜けています")
         for line in features:
             m = re.match(r"(K\d+)", line)
@@ -117,10 +125,12 @@ def main():
         print(f"[終わる前に] {line}")
     for line in provisional:
         print(f"[仮決め] {line}")
+    for line in doubtful:
+        print(f"[見返す] {line}")
     for line in waiting:
         print(f"[質問中] {line}")
     print(f"決めたこと {len(decisions)} 件、見た目 {len(looks)} 件、テスト {len(listed)} 件、現行の機能 {len(features)} 件")
-    return 1 if problems or (args.final and (provisional or waiting or unfinished)) else 0
+    return 1 if problems or (args.final and (waiting or unfinished)) else 0
 
 
 if __name__ == "__main__":

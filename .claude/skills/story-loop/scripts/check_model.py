@@ -17,7 +17,9 @@ import sys
 from collections import deque
 from pathlib import Path
 
-ORIGINS = {"story", "document", "code", "answer", "guess"}
+ORIGINS = {"story", "document", "code", "answer", "fact", "policy", "decision"}
+COMMON_POLICIES = Path(__file__).resolve().parent.parent / "references" / "policies.md"
+TRIAL_LIMIT = 3_000_000  # 効き目の検査で調べる状態の数の目安。これを超える大きさなら調べずに知らせる
 
 
 def as_list(value):
@@ -44,7 +46,26 @@ def user_words(text, origin):
     return text
 
 
-def validate(model, root):
+def basis_error(origin, source, folder):
+    """事実、方針、判断の根拠が、書いてある場所に本当にあるか。問題がなければ None"""
+    if origin == "fact":
+        return None if str(source.get("check") or "").strip() else "事実は、source の check に、どう確かめたかを書いてください"
+    ident = str(source.get("id") or "")
+    if origin == "policy":
+        places = {"P": (COMMON_POLICIES, "- "), "S": (folder / "policies.md", "- ")}
+    else:
+        places = {"J": (folder / "decisions.md", "## "), "D": (folder / "questions.md", "- "), "L": (folder / "questions.md", "- ")}
+    if not re.fullmatch(r"[A-Z]\d+", ident) or ident[0] not in places:
+        return f"source の id は {'、'.join(k + '..' for k in places)} のどれかにしてください"
+    file, mark = places[ident[0]]
+    if not file.is_file() or not re.search(rf"^{mark}{ident}(?!\d)", file.read_text(encoding="utf-8"), re.M):
+        return f"{ident} が {file.name} にありません"
+    if origin == "policy" and not str(source.get("why") or "").strip():
+        return "方針は、source の why に、どう当てはめたかを書いてください"
+    return None
+
+
+def validate(model, root, folder):
     errors = []
     variables = model.get("variables") or {}
     if not variables:
@@ -68,14 +89,17 @@ def validate(model, root):
     def check_source(where, item):
         origin = item.get("origin")
         if origin not in ORIGINS:
-            errors.append(f"{where}: origin は {sorted(ORIGINS)} のどれかにしてください")
-            return
-        if origin == "guess":
+            errors.append(f"{where}: 根拠がありません。origin は {'、'.join(sorted(ORIGINS))} のどれか。なければ decisions.md に判断を書き、decision にする")
             return
         source = item.get("source") or {}
+        if origin in ("fact", "policy", "decision"):
+            problem = basis_error(origin, source, folder)
+            if problem:
+                errors.append(f"{where}: {problem}")
+            return
         file, quote = source.get("file"), source.get("quote")
         if not file or not quote or not squash(quote):
-            errors.append(f"{where}: 出典(file と quote)がありません。根拠がなければ origin を guess に")
+            errors.append(f"{where}: 出典(file と quote)がありません")
             return
         path = root / file
         if not path.is_file():
@@ -133,6 +157,50 @@ def explore(model, limit):
                 parent[nxt] = (key, action)
                 queue.append(nxt)
     return names, parent, fired, stuck, True
+
+
+def endless(model, names, parent, stuck):
+    """操作は続くのに、終わり方(ends)へ着けない状態。行き止まりへ進める状態は、行き止まりとして報告するので除く"""
+    if not model.get("ends"):
+        return []
+    before = {key: [] for key in parent}
+    good = set(stuck)
+    for key in parent:
+        state = dict(zip(names, key))
+        if any(matches(state, c) for c in model["ends"]):
+            good.add(key)
+        for a in model["actions"]:
+            if matches(state, a.get("when", {})):
+                before[tuple({**state, **a["set"]}[n] for n in names)].append(key)
+    queue = deque(good)
+    while queue:
+        for key in before[queue.popleft()]:
+            if key not in good:
+                good.add(key)
+                queue.append(key)
+    return [key for key in parent if key not in good]
+
+
+def weakened(model):
+    """操作の条件か変更を1つだけ外したモデルを、外した所の説明と一緒に順に返す"""
+    for i, action in enumerate(model["actions"]):
+        for part, label in (("when", "条件"), ("set", "変更")):
+            for var in action.get(part, {}):
+                changed = {**action, part: {k: v for k, v in action[part].items() if k != var}}
+                yield (f"{action['id']} の{label}「{var}」",
+                       {**model, "actions": model["actions"][:i] + [changed] + model["actions"][i + 1:]})
+
+
+def breakers(model, rules, limit):
+    """禁止事項ごとに、1つ外すと破れる所を集める。1つもなければ、その検査は何も守っていない"""
+    found = {rule["id"]: [] for rule in rules}
+    for where, trial in weakened(model) if rules else ():
+        names, parent, _, _, _ = explore(trial, limit)
+        states = [dict(zip(names, k)) for k in parent]
+        for rule in rules:
+            if any(matches(s, rule["when"]) for s in states):
+                found[rule["id"]].append(where)
+    return found
 
 
 def test_paths(model, names, parent):
@@ -194,11 +262,13 @@ def check(model, approved, limit):
     states = [dict(zip(names, k)) for k in parent]
     keys = list(parent)
     result = {"states": len(parent), "complete": complete, "violations": [], "vacuous": [],
-              "unused_actions": [], "stuck": [], "approval": [], "questions": [], "no_rules": [],
+              "ineffective": [], "breakers": {}, "untested": [],
+              "unused_actions": [], "stuck": [], "endless": [], "approval": [], "no_rules": [],
               "paths": test_paths(model, names, parent)}
     if not model.get("forbidden"):
         result["no_rules"].append("禁止事項が1つもありません。検査できるのは操作の抜けだけです")
 
+    held = []
     for rule in model.get("forbidden", []):
         hit = next((k for k, s in zip(keys, states) if matches(s, rule["when"])), None)
         if hit is not None:
@@ -210,16 +280,25 @@ def check(model, approved, limit):
         if never:
             result["vacuous"].append({"id": rule["id"], "text": rule["text"],
                                       "never_happens": never})
+        else:
+            held.append(rule)
+    trials = sum(len(a.get("when", {})) + len(a["set"]) for a in model["actions"])
+    if held and complete and len(parent) * trials > TRIAL_LIMIT:
+        result["untested"].append(f"モデルが大きく、禁止事項の効き目を調べていません（{len(parent)} 状態 × {trials} 通り）。業務を分けて小さくする")
+    elif complete:
+        result["breakers"] = breakers(model, held, limit)
+        result["ineffective"] = [{"id": r["id"], "text": r["text"]} for r in held if not result["breakers"][r["id"]]]
     for action in model["actions"]:
         if action["id"] not in fired:
             result["unused_actions"].append({"id": action["id"], "text": action["text"]})
     for key in stuck:
         result["stuck"].append({"state": dict(zip(names, key)),
                                 "steps": steps_to(names, parent, key)})
-    for kind in ("actions", "forbidden"):
-        for item in model.get(kind, []):
-            if item["origin"] == "guess":
-                result["questions"].append({"id": item["id"], "text": item["text"]})
+    if complete:
+        lost = endless(model, names, parent, stuck)
+        if lost:  # 1つ目が、いちばん短い手順で着く状態
+            result["endless"].append({"count": len(lost), "state": dict(zip(names, lost[0])),
+                                      "steps": steps_to(names, parent, lost[0])})
     current = {r["id"]: r for r in model.get("forbidden", [])}
     for rule in (approved or {}).get("forbidden", []):
         now = current.get(rule["id"])
@@ -240,16 +319,23 @@ def report(r):
         print(f"[違反] {v['id']} {v['text']}\n  手順: {story(v['steps'])}")
     for v in r["vacuous"]:
         print(f"[空振り] {v['id']} {v['text']}\n  一度も起きない条件: {', '.join(v['never_happens'])}")
+    for v in r["ineffective"]:
+        print(f"[効き目なし] {v['id']} {v['text']}\n  操作の条件や変更をどれか1つ外しても、一度も破れない")
+    for line in r["untested"]:
+        print(f"[効き目を未調査] {line}")
     for a in r["unused_actions"]:
         print(f"[使われない操作] {a['id']} {a['text']}")
     for s in r["stuck"]:
         print(f"[行き止まり] {s['state']}\n  手順: {story(s['steps'])}")
+    for s in r["endless"]:
+        print(f"[終われない] {s['state']} など {s['count']} 状態。操作は続くが、終わり方(ends)に着けない\n  手順: {story(s['steps'])}")
     for line in r["approval"]:
         print(f"[承認が必要] {line}")
     for line in r["no_rules"]:
         print(f"[ルールなし] {line}")
-    for q in r["questions"]:
-        print(f"[未確認] {q['id']} {q['text']}")
+    for ident, places in r["breakers"].items():
+        if places:
+            print(f"{ident} を守っている所: {'、'.join(places)}")
     print(f"テストにする手順: {len(r['paths'])} 本（--json で詳細）")
 
 
@@ -276,7 +362,7 @@ def main():
     except (OSError, json.JSONDecodeError) as e:
         print(f"[読み込みエラー] {e}", file=sys.stderr)
         return 2
-    errors = validate(model, Path(args.root))
+    errors = validate(model, Path(args.root), Path(args.model).resolve().parent)
     if errors:
         for e in errors:
             print(f"[書式エラー] {e}", file=sys.stderr)
@@ -288,7 +374,7 @@ def main():
         report(result)
     if not result["complete"]:
         return 2
-    bad = ("violations", "vacuous", "unused_actions", "stuck", "approval", "no_rules", "questions")
+    bad = ("violations", "vacuous", "ineffective", "untested", "unused_actions", "stuck", "endless", "approval", "no_rules")
     return 1 if any(result[k] for k in bad) else 0
 
 
